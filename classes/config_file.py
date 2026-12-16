@@ -47,6 +47,7 @@ class ConfigFile:
         self._loaded_path: str | None = None
         self._generation = 0
         self._legacy_warned = False
+        self._legacy_dir_warned = False
 
     # ── what's actually on disk ──────────────────────────────────────── #
 
@@ -66,9 +67,31 @@ class ConfigFile:
 
         When neither exists, return the modern path so the error names the
         file operators should be creating.
+
+        isfile(), not exists(): Docker creates an empty DIRECTORY at a
+        bind-mount source that's missing on the host, so a stale
+        `-v .../routes.toml:/app/routes.toml` flag left over from before
+        the rename leaves a directory sitting at the legacy path. Counting
+        that as config let it outrank a perfectly good apython_lb.toml and
+        killed startup with "[Errno 21] Is a directory".
         """
-        if self.legacy_path != self.path and os.path.exists(self.legacy_path):
+        if self.legacy_path != self.path and os.path.isfile(self.legacy_path):
             return self.legacy_path
+        if (
+            os.path.isdir(self.legacy_path)
+            and self.legacy_path != self.path
+            and not self._legacy_dir_warned
+        ):
+            # Once only: _resolve_path() runs on every poll tick, from both
+            # managers, so an unguarded warning here repeats forever.
+            self._legacy_dir_warned = True
+            logger.warning(
+                f"Ignoring {self.legacy_path!r}: it's a directory, not a file. "
+                "Docker creates an empty directory at a bind-mount source that "
+                "doesn't exist on the host -- if you meant to mount a config "
+                "file there, the source path is probably wrong or the file has "
+                f"been renamed to {os.path.basename(self.path)!r}."
+            )
         return self.path
 
     @property
@@ -110,6 +133,13 @@ class ConfigFile:
         -- fail loud rather than silently serve an empty or partial table.
         """
         path = self._resolve_path()
+        if os.path.isdir(path):
+            raise ValueError(
+                f"{path!r} is a directory, not a config file. Docker creates an "
+                "empty directory at a bind-mount source that doesn't exist on the "
+                "host, so this usually means a `-v` flag points at a path that no "
+                "longer exists -- remove the empty directory and correct the mount."
+            )
         with open(path, "rb") as f:
             data = tomllib.load(f)
 

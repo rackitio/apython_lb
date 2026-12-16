@@ -145,3 +145,34 @@ def test_legacy_file_defining_backends_is_refused(tmp_path):
 
     with pytest.raises(ValueError, match="Rename it"):
         config_file.load()
+
+
+# ── a directory where a config file should be ────────────────────────────── #
+#
+# Docker creates an empty directory at a bind-mount source that's missing on
+# the host, so a stale `-v .../routes.toml:/app/routes.toml` flag leaves one
+# sitting at the legacy path. That used to outrank a valid apython_lb.toml
+# and kill startup with "[Errno 21] Is a directory".
+
+
+def test_a_directory_at_the_legacy_path_is_ignored(tmp_path, caplog):
+    modern = write(tmp_path / "apython_lb.toml", UNIFIED)
+    (tmp_path / "routes.toml").mkdir()
+    config_file = ConfigFile(path=str(modern), legacy_path=str(tmp_path / "routes.toml"))
+
+    with caplog.at_level("WARNING"):
+        config_file.load()
+
+    assert config_file.source_path == str(modern)
+    assert [b["name"] for b in config_file.backends] == ["pool_a"]
+    assert "directory" in caplog.text.lower()
+
+
+def test_a_directory_at_the_config_path_raises_an_actionable_error(tmp_path):
+    (tmp_path / "apython_lb.toml").mkdir()
+    config_file = ConfigFile(
+        path=str(tmp_path / "apython_lb.toml"), legacy_path=str(tmp_path / "routes.toml")
+    )
+
+    with pytest.raises(ValueError, match="is a directory"):
+        config_file.load()
