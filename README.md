@@ -261,7 +261,7 @@ A request matching no configured `path` gets a `404`.
 >
 > That regex also has to account for a request with **nothing after the prefix** — `/v1` or `/v1/` itself, not `/v1/something`. `raw_path` in that case is `"v1"` or `"v1/"`, with no trailing segment for a `(.+)` (one-or-more) group to capture, so a pattern like `^v1/(.+)$` silently fails to match and the path gets forwarded completely **unrewritten** instead of hitting the backend's root — found during real load-testing of this PR (it manifests as a 404 from the backend, which can cascade into the [IP tracker](#variable-reference) penalizing the client after a few of them). The shipped `/v1/` entry now uses `^v1/?(.*)$` (optional slash, `*` instead of `+`) to handle all three shapes — `v1`, `v1/`, `v1/foo` — correctly. **If you're running a `routes.toml` from an earlier build of this branch with a `(.+)$`-style pattern, update it** — a bare request to that prefix now forwards differently (to the backend's root) than it did before, which is itself a behavior change worth testing before you roll it out.
 >
-> The static `apython_lb()` decorator's own `/v1/` example (below, under [URL rewrite](#url-rewrite)) does **not** need this change — it registers its own dedicated `@app.route("/v1/", defaults={"path": ""})` rule, which supplies an empty path directly for the bare-prefix case regardless of what the regex does. That per-route `defaults=` mechanism doesn't exist for the one shared dynamic dispatcher, which is why `apython_lb.toml` entries need a regex that explicitly handles it.
+> This is specific to `apython_lb.toml` entries. A static `apython_lb()` route can register its own `@app.route("/v1/", defaults={"path": ""})` rule, which hands the bare-prefix case an empty path directly, regardless of what the regex does. That per-route `defaults=` mechanism doesn't exist for the one shared dynamic dispatcher, which is why entries in the file need a regex that handles the bare prefix itself.
 
 **Hot reload**: the file is re-read whenever its mtime changes, polled every
 `CONFIG_POLL_INTERVAL` seconds (the same interval `BackendManager` already
@@ -285,8 +285,9 @@ with the file on disk automatically.
 `apython_lb()` (the original decorator, still in `decorators/apython_lb.py`)
 takes `backend_name`/`route_policy`/`url_match`/`url_rewrite` as decorator
 kwargs instead of resolving them from `apython_lb.toml`, for anyone who'd rather
-wire a specific route in code. See [URL rewrite](#url-rewrite) for an
-example. Register one alongside the generic dynamic dispatcher and both work
+wire a specific route in code. See
+[Per-route rate limits](#per-route-rate-limits) for the one case that still
+needs it. Register one alongside the generic dynamic dispatcher and both work
 at once — confirmed directly, not just assumed: Werkzeug ranks routes by
 specificity, not registration order, so a static route at a more specific
 path (e.g. `/special/<path:path>`) is always tried before the fully-generic
@@ -614,33 +615,24 @@ kubectl rollout restart deployment/apython-lb deployment/apython-lb-test --names
 
 ## Examples
 
-### Rate limiting
-The examples below use the static `@apython_lb` decorator (see
-[Configuration file](#configuration-file) for the
-`apython_lb.toml` alternative) because per-route rate-limit overrides are a
-code-only feature for now — the dynamic table applies one app-wide limit
-(`RATE_LIMIT_REQUESTS`/`RATE_LIMIT_WINDOW_SECONDS`) to every route in it.
-```python
-# Use the app-wide limiter (RATE_LIMIT_REQUESTS / RATE_LIMIT_WINDOW_SECONDS)
-@app.route("/<path:path>", methods=["GET", "POST"])
-@rate_limit
-@apython_lb(backend_name="my_backend", route_policy="round_robin")
-def proxy(path): pass
+Most of what this section used to show was wired up in code. It isn't any
+more: routes, backends and rewrites all live in
+[`apython_lb.toml`](#configuration-file), and `main.py` registers one
+generic dispatcher that already applies the app-wide limiter
+(`RATE_LIMIT_REQUESTS`/`RATE_LIMIT_WINDOW_SECONDS`) to every route in the
+table. There is nothing to hand-write for the common case — so the
+remaining code example is last, for the one thing config can't express yet.
 
+### URL rewrite patterns
 
-# Give a route its own dedicated limiter
-@app.route("/api/<path:path>", methods=["GET", "POST"])
-@rate_limit(limit=10, window=60)
-@apython_lb(backend_name="my_backend", route_policy="round_robin")
-def api_proxy(path): pass
-```
-Rejected requests get a `429` with a `Retry-After` header.
+All three of these go in `apython_lb.toml`. Each was checked against a bare
+prefix (`/v1`), a trailing slash (`/v1/`) and a real path
+(`/v1/users/123`) — the `/?` and `*` are what make the first two rewrite to
+the backend's root instead of being forwarded unrewritten, which is the
+footgun described under [Configuration file](#configuration-file).
 
-### URL rewrite
-The equivalent `apython_lb.toml` entry for the common case (strip a `/v1`
-prefix before forwarding). Note the `?` and `*` — this needs to match a bare
-`/v1` or `/v1/` request too, not just `/v1/something`; see the warning in
-[Configuration file](#configuration-file) for why:
+Strip a prefix — `/v1/users/123` → `/users/123`, and `/v1` or `/v1/` → `/`:
+
 ```toml
 [[routes]]
 path = "/v1/"
@@ -650,45 +642,34 @@ url_match = '^v1/?(.*)$'
 url_rewrite = '\1'
 ```
 
-The same thing with the static decorator, and two more rewrite patterns —
-useful if you want a specific route wired up in code rather than in
-`apython_lb.toml`. This one doesn't need the `?`/`*` treatment above: its own
-dedicated `defaults={"path": ""}` rule already supplies an empty path for
-the bare-`/v1/`-or-`/v1` case directly, independent of what `url_match` does:
-```python
-# Strip a /v1 prefix before forwarding
-@app.route("/v1/", defaults={"path": ""})
-@app.route("/v1/<path:path>", methods=["GET", "POST"])
-@apython_lb(
-    backend_name="my_backend",
-    route_policy="sticky_ip",
-    url_match=r"^v1/(.+)$",
-    url_rewrite=r"\1",
-)
-def v1_proxy(path): pass
+Same thing with a named group, if you prefer reading it that way —
+`/api/users/123` → `/users/123`:
 
-
-# Rewrite /api/users/123 → /users/123 using a named group
-@app.route("/api/<path:path>", methods=["GET", "POST"])
-@apython_lb(
-    backend_name="my_backend",
-    route_policy="round_robin",
-    url_match=r"^api/(?P<rest>.+)$",
-    url_rewrite=r"\g<rest>",
-)
-def api_proxy(path): pass
-
-
-# Inject a fixed prefix: /files/foo.txt → /static/files/foo.txt
-@app.route("/files/<path:path>", methods=["GET", "POST"])
-@apython_lb(
-    backend_name="my_backend",
-    route_policy="round_robin",
-    url_match=r"^(files/.+)$",
-    url_rewrite=r"static/\1",
-)
-def files_proxy(path): pass
+```toml
+[[routes]]
+path = "/api/"
+backend_name = "my_backend"
+route_policy = "round_robin"
+url_match = '^api/?(?P<rest>.*)$'
+url_rewrite = '\g<rest>'
 ```
+
+Inject a fixed prefix instead of stripping one — `/files/foo.txt` →
+`/static/files/foo.txt`:
+
+```toml
+[[routes]]
+path = "/files/"
+backend_name = "my_backend"
+route_policy = "round_robin"
+url_match = '^files/?(.*)$'
+url_rewrite = 'static/files/\1'
+```
+
+`url_match` runs on every request to its route, so keep it simple: a
+pattern with nested quantifiers (`(a+)+`) can backtrack catastrophically on
+a crafted path.
+
 ### Add backends via curl
 Backends can also be declared in the config file's `[[backends]]` section
 instead of through the API — see [Configuration file](#configuration-file);
@@ -746,6 +727,28 @@ curl never reached the server. Check the port against your
 `docker run -p` mapping, then check the access log: a request that
 genuinely arrived is always logged, so **no log line means it never got
 there** — look at the client, not the server.
+
+### Per-route rate limits
+
+A **per-route** limit is the one thing the dynamic table can't express yet,
+so it's the remaining reason to reach for the static `@apython_lb`
+decorator. Register it on a more specific path than the generic
+dispatcher's `/<path:path>` and Werkzeug will prefer it (it ranks by
+specificity, not registration order — see
+[Configuration file](#configuration-file) for how the two coexist):
+
+```python
+# This route gets its own limiter; every other route keeps the app-wide one
+@app.route("/api/<path:path>", methods=["GET", "POST"])
+@rate_limit(limit=10, window=60)
+@apython_lb(backend_name="my_backend", route_policy="round_robin")
+def api_proxy(path): pass
+```
+
+Rejected requests get a `429` with a `Retry-After` header. Keep the path
+off any `[[routes]]` prefix you also care about: a static route always wins
+for the URLs it matches, so an overlapping entry in the file is silently
+unreachable for those URLs.
 
 ## WAF rules
 
