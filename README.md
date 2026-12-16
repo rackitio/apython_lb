@@ -580,7 +580,7 @@ docker run --rm -p 8443:443/tcp -p 8443:443/udp \
   -v "$PWD/certs/key.pem":/app/key.pem:ro \
   apython_lb:local
 
-curl -sk https://localhost:8443/health
+curl -sSk https://localhost:8443/health   # -sS so a connection error is shown, not swallowed
 ```
 
 ### Kubernetes
@@ -694,13 +694,24 @@ Backends can also be declared in the config file's `[[backends]]` section
 instead of through the API — see [Configuration file](#configuration-file);
 a name may only be claimed by one of the two.
 
-The examples assume the container from [Running Locally](#running-locally),
-listening on `https://localhost:8443` (`-k` because the local cert is
-self-signed). Backend IPs are comma-separated with no spaces; `name`,
-`proto`, `host` and `ips` are required (`hc_path` is optional, and stored
-but not yet used — see [Health checks](#health-checks)):
+These examples use `-k` because the local cert is self-signed, `-sS`
+(quiet progress, but **errors still shown** — plain `-s` hides connection
+failures entirely), and `-w 'HTTP %{http_code}'` so a request that never
+arrived is obvious rather than silent.
+
+**Set `LB` to match the port you published**, not a fixed `8443` — the
+[Running Locally](#running-locally) example maps `-p 8443:443`, but if you
+ran `-p 443:443` it's `https://localhost` with no port at all:
+
 ```bash
-curl -sk -X POST https://localhost:8443/v1/manage/configs \
+LB=https://localhost:8443   # or https://localhost if you published -p 443:443
+```
+
+Backend IPs are comma-separated with no spaces; `name`, `proto`, `host` and
+`ips` are required (`hc_path` is optional, and stored but not yet used —
+see [Health checks](#health-checks)):
+```bash
+curl -sSk -w '\nHTTP %{http_code}\n' -X POST "$LB/v1/manage/configs" \
   -H "Content-Type: application/json" \
   -d '{
     "name": "multi-backend",
@@ -710,16 +721,31 @@ curl -sk -X POST https://localhost:8443/v1/manage/configs \
     "hc_path": "/healthz"
   }'
 ```
+A successful create prints `✓ Config saved` and `HTTP 201`.
+
 Check it was saved (API-created backends are the ones carrying a `config
 id:` — file-defined ones are listed by name only, since they have no
 database row):
 ```bash
-curl -sk https://localhost:8443/v1/manage | grep -o 'config id: [0-9]*'
+curl -sSk "$LB/v1/manage" | grep -o 'config id: [0-9]*'
 ```
 Delete by ID:
 ```bash
-curl -sk -X DELETE https://localhost:8443/v1/manage/configs/1
+curl -sSk -w '\nHTTP %{http_code}\n' -X DELETE "$LB/v1/manage/configs/1"
 ```
+
+#### If curl prints nothing
+
+Plain `curl -s` silences connection errors as well as progress output, so
+a request to the wrong port prints **nothing at all** — indistinguishable
+from one that was accepted and did nothing. That's why the examples above
+use `-sS` instead.
+
+If a request seems to do nothing, or `%{http_code}` comes back as `000`,
+curl never reached the server. Check the port against your
+`docker run -p` mapping, then check the access log: a request that
+genuinely arrived is always logged, so **no log line means it never got
+there** — look at the client, not the server.
 
 ## WAF rules
 
