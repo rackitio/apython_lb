@@ -37,10 +37,19 @@ matters.
   without cookies.
 - **Sticky by session** — pins a signed session to the same backend for
   cookie-based affinity.
+- **Dynamic backends** — backend pools (which servers, which protocol, which
+  `Host`) are configured in `apython_lb.toml`'s `[[backends]]` section or
+  created live via `POST /v1/manage/configs` and the admin UI (see
+  [Configuration file](#configuration-file)). File-defined pools hot-reload
+  on change, so a whole deployment can be described declaratively by a
+  mounted file or ConfigMap with no API call at all — and no code change or
+  redeploy to add, change, or remove a backend either way.
 - **Dynamic routing** — path → backend/policy/rewrite mappings are configured
-  in `apython_lb.toml` (see [Configuration file](#configuration-file)),
+  the same two ways: `apython_lb.toml`'s `[[routes]]` section or
+  `POST /v1/manage/routes` (see [Configuration file](#configuration-file)),
   hot-reloaded on change — no code change or redeploy to add, change, or
-  remove a route.
+  remove a route. Each path, like each backend name, is owned by exactly one
+  of the two sources; collisions are rejected rather than silently shadowed.
 - **URL rewriting** — match and rewrite request paths before forwarding (strip
   or inject prefixes, remap routes) via per-route `url_match`/`url_rewrite`
   regex patterns.
@@ -60,15 +69,20 @@ matters.
   counts, rate-limit rejections, 404-tracker penalties, and WAF
   allowed/blocked inspections. All metric definitions live in `metrics.py`.
 - **Management web UI** — a live admin page at `/v1/manage` (HTMX, restricted
-  to internal/private network IPs) for adding and removing backend configs,
-  watching per-backend health, and viewing/resetting per-IP rate-limit usage.
+  to internal/private network IPs) for adding and removing backends and
+  routes, watching per-backend health, and viewing/resetting per-IP
+  rate-limit usage. Entries defined in `apython_lb.toml` are listed too, but
+  read-only — nothing ever writes back to the file, so they show no remove
+  button; edit the file to change them.
   The page connects to a WebSocket at `/ws/configs`, and the backend manager
   broadcasts updated config and backend-health state to every connected admin
   session whenever configs change or a health check alters the pool — no
-  manual refresh needed. When multiple configs share a name, the last one in
-  wins: the most recently created (or explicitly selected via the UI's
-  "select" button) config controls the backend pool for that name. The page
-  also shows live sparkline graphs per backend (healthy-server count,
+  manual refresh needed. When multiple API-created configs share a name, the
+  last one in wins: the most recently created (or explicitly selected via
+  the UI's "select" button) config controls the backend pool for that name.
+  That tiebreak applies only among API-created configs — a name the config
+  file defines can't be claimed through the API at all. The page also shows
+  live sparkline graphs per backend (healthy-server count,
   retries, pool-exhaustion events) sampled directly from the in-process
   Prometheus metrics — no external Prometheus/Grafana needed, see
   [Metrics dashboard](#metrics-dashboard).
@@ -128,6 +142,35 @@ sections, read by `classes/config_file.py`:
 Changes to the mounted file are picked up within one `CONFIG_POLL_INTERVAL`
 (default 10s) with no restart, for both sections.
 
+A complete minimal file — one pool of two servers, with everything under
+`/api/` forwarded to it with the prefix stripped:
+
+```toml
+[[backends]]
+name = "api_pool"
+proto = "https"
+host = "api.example.com"
+servers = ["10.0.0.11", "10.0.0.12"]
+
+[[routes]]
+path = "/api/"
+backend_name = "api_pool"
+route_policy = "round_robin"
+url_match = '^api/?(.*)$'
+url_rewrite = '\1'
+```
+
+That's a working deployment with no API calls: mount the file, and requests
+to `/api/users` reach `https://10.0.0.11/users` or `.12/users`.
+
+**File or API?** The file suits anything you want in version control and
+applied identically across replicas — it's the declarative option, and the
+one to reach for when a ConfigMap or an image rebuild is already part of
+how you deploy. The API suits changes you want to make right now without
+touching a deployment, and is what the admin UI drives. They work side by
+side; the only rule is that each backend name and each route path belongs
+to exactly one of them.
+
 > **Deprecated: `routes.toml` / `ROUTE_CONFIG_FILE`.** The image no longer
 > ships a `routes.toml`, but one is still read if it exists — so a
 > deployment mounting its own keeps working for this release, with a
@@ -156,7 +199,7 @@ servers = ["1.2.3.4", "app.example.com"]  # IPs or hostnames
 |---|---|---|
 | `name` | yes | What `[[routes]]` entries reference as `backend_name` |
 | `proto` | yes | `http` or `https` — how to reach the servers below |
-| `host` | yes | The `Host` header sent when health-checking these servers |
+| `host` | yes | The `Host` header sent when health-checking these servers. Note this applies to health checks only — proxied requests forward the client's own `Host` header through to the backend |
 | `servers` | yes | Array of IPs or hostnames. Hostnames are resolved via `DNS_NAMESERVERS`, and one hostname resolving to several addresses contributes all of them to the pool |
 | `health_check_path` | no | Accepted and stored, but **reserved** — health checks always probe `/`. See [Health checks](#health-checks) |
 
@@ -667,7 +710,9 @@ curl -sk -X POST https://localhost:8443/v1/manage/configs \
     "hc_path": "/healthz"
   }'
 ```
-Check it was saved:
+Check it was saved (API-created backends are the ones carrying a `config
+id:` — file-defined ones are listed by name only, since they have no
+database row):
 ```bash
 curl -sk https://localhost:8443/v1/manage | grep -o 'config id: [0-9]*'
 ```
