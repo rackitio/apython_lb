@@ -2,17 +2,16 @@ import asyncio
 import ctypes
 import ctypes.util
 import logging
-import os
 
+from lb_settings import settings
 from metrics import WAF_ENGINE_ENABLED, WAF_INSPECTIONS_TOTAL
 
 logger = logging.getLogger(__name__)
 
-MODSECURITY_ENABLED = os.environ.get("MODSECURITY_ENABLED", "false").lower() == "true"
-MODSECURITY_RULES_FILE = os.environ.get("MODSECURITY_RULES_FILE", "/app/modsecurity.conf")
-# When true, refuse to start (or serve a request) if the WAF was requested but
-# cannot run, instead of silently continuing without inspection.
-MODSECURITY_FAIL_CLOSED = os.environ.get("MODSECURITY_FAIL_CLOSED", "false").lower() == "true"
+# modsecurity_enabled / _rules_file / _fail_closed come from [settings] or
+# the environment; see lb_settings.py. fail_closed means "refuse to start
+# (or serve a request) if the WAF was requested but cannot run", instead of
+# silently continuing without inspection.
 
 _vp = ctypes.c_void_p
 _cp = ctypes.c_char_p
@@ -78,7 +77,8 @@ class ModSecurityEngine:
     Runs all blocking C calls in a thread executor so they do not block the
     async event loop.  Instantiate once at app startup and attach to app.modsec.
 
-    Environment variables:
+    Configured via [settings] in apython_lb.toml or these environment
+    variables (env wins -- see lb_settings.py):
         MODSECURITY_ENABLED      - set to "true" to activate (default: false)
         MODSECURITY_RULES_FILE   - path to the ModSecurity rules file
                                    (default: /app/modsecurity.conf)
@@ -90,12 +90,14 @@ class ModSecurityEngine:
 
     def __init__(
         self,
-        rules_file: str = MODSECURITY_RULES_FILE,
-        enabled: bool = MODSECURITY_ENABLED,
-        fail_closed: bool = MODSECURITY_FAIL_CLOSED,
+        rules_file: str | None = None,
+        enabled: bool | None = None,
+        fail_closed: bool | None = None,
     ):
+        rules_file = settings.modsecurity_rules_file if rules_file is None else rules_file
+        enabled = settings.modsecurity_enabled if enabled is None else enabled
         self.enabled = False
-        self.fail_closed = fail_closed
+        self.fail_closed = settings.modsecurity_fail_closed if fail_closed is None else fail_closed
         WAF_ENGINE_ENABLED.set(0)
 
         if not enabled:

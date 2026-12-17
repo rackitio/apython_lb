@@ -10,6 +10,33 @@ history.
 
 ## [Unreleased]
 
+### Added
+
+- **Settings in the config file**: a `[settings]` table in `apython_lb.toml`
+  now supplies the tunables that were previously environment-only, resolved
+  as `environment > file > built-in default`. The environment still wins so
+  an existing deployment keeps its exact behavior; for that to mean
+  anything the image had to stop setting them, so the Dockerfile's `ENV`
+  block shrank to bootstrap paths only (an `ENV` there would outrank the
+  file for every user of the image). `lb_settings.py` became the single
+  place a default is defined. Secrets (`APP_SECRET_KEY`,
+  `MANAGE_BASIC_AUTH`) and bootstrap values (`SQLITE_DB`, `LOG_LEVEL`,
+  `HYPERCORN_*`) stay environment-only by design, and the README lists why.
+  Unlike routes and backends, `[settings]` is resolved once at startup, so
+  edits apply at the next restart — and changing a key that can never apply
+  without one logs a warning naming it instead of silently doing nothing.
+  A typo'd key warns; an uncoercible value fails startup naming the source.
+
+### Fixed
+
+- `IP_TRACKER_404_THRESHOLD` and `IP_TRACKER_WINDOW_SECONDS` had two
+  different defaults each — `10`/`60` in `classes/ip_tracker.py` and
+  `4`/`120` in `main.py` — and which applied depended on which caller
+  constructed the tracker. `main.py` won in practice, so the live values
+  (`4`/`120`) are now the single documented default. The same duplication
+  existed for `RATE_LIMIT_*` and `CONFIG_POLL_INTERVAL`, read in two places
+  each.
+
 ### ⚠️ Breaking
 
 - `routes.toml`'s shipped `/v1/` entry's `url_match` changed from

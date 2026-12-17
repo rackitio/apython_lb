@@ -1,10 +1,10 @@
 import asyncio
 import logging
-import os
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable
 
+from lb_settings import settings
 from metrics import (
     BACKEND_HEALTHY_SERVERS,
     LB_NO_HEALTHY_BACKENDS_TOTAL,
@@ -13,10 +13,10 @@ from metrics import (
 
 logger = logging.getLogger(__name__)
 
-METRICS_HISTORY_INTERVAL = float(os.environ.get("METRICS_HISTORY_INTERVAL", 5))  # seconds
-# ~15 minutes of history at the 5s default -- enough to see an incident
-# develop and resolve without the in-memory buffer growing unbounded.
-METRICS_HISTORY_POINTS = int(os.environ.get("METRICS_HISTORY_POINTS", 180))
+# metrics_history_points defaults to ~15 minutes of history at the 5s
+# interval -- enough to see an incident develop and resolve without the
+# in-memory buffer growing unbounded. Both come from [settings] / env; see
+# lb_settings.py.
 
 # Which Prometheus metrics (metrics.py) the management UI graphs, and how a
 # raw sample becomes a graphable point. Deliberately limited to metrics
@@ -107,11 +107,11 @@ class MetricsHistory:
 
     def __init__(
         self,
-        interval: float = METRICS_HISTORY_INTERVAL,
-        points: int = METRICS_HISTORY_POINTS,
+        interval: float | None = None,
+        points: int | None = None,
     ):
-        self.interval = interval
-        self.points = points
+        self.interval = settings.metrics_history_interval if interval is None else interval
+        self.points = settings.metrics_history_points if points is None else points
         self._series: dict[SeriesKey, deque[tuple[float, float]]] = {}
         # Last raw cumulative value per counter series, to compute deltas.
         self._last_raw: dict[SeriesKey, float] = {}

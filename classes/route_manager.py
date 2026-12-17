@@ -1,20 +1,14 @@
 import asyncio
 import logging
-import os
 import re
 from dataclasses import dataclass, field
 
-from lb_settings import VALID_POLICIES
+from lb_settings import VALID_POLICIES, settings
 from modules.broadcast import broadcast_route_update
 
 from .config_file import ConfigFile
 
 logger = logging.getLogger(__name__)
-
-# Same cadence/knob BackendManager already polls its own (DB-backed) config
-# source with -- one "how often do we notice config changed" setting for the
-# whole app, not a second env var that means almost the same thing.
-CONFIG_POLL_INTERVAL = int(os.environ.get("CONFIG_POLL_INTERVAL", 10))  # seconds
 
 _VALID_HTTP_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
 _DEFAULT_METHODS = frozenset({"GET", "POST"})
@@ -137,11 +131,15 @@ class RouteManager:
     def __init__(
         self,
         config_file=None,
-        poll_interval: int = CONFIG_POLL_INTERVAL,
+        poll_interval: int | None = None,
         db=None,
     ):
         self.config_file = config_file if config_file is not None else ConfigFile()
-        self.poll_interval = poll_interval
+        # One "how often do we notice config changed" knob for the whole
+        # app -- the same interval BackendManager polls the DB with.
+        self.poll_interval = (
+            settings.config_poll_interval if poll_interval is None else poll_interval
+        )
         self.db = db
         self._file_entries: list[RouteEntry] = []
         self._db_entries: list[RouteEntry] = []
@@ -180,6 +178,9 @@ class RouteManager:
 
         self._file_entries = entries
         self._file_generation = generation
+        # Routes and backends are live; [settings] is not. Say so when a
+        # restart-only key changed, instead of silently ignoring the edit.
+        settings.note_file_reload(self.config_file.settings)
         self._rebuild()
         logger.debug(f"Loaded {len(entries)} route(s) from {source!r}")
 

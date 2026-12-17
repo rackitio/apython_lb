@@ -7,12 +7,78 @@
 # mounted file are picked up automatically within one CONFIG_POLL_INTERVAL
 # (default 10s), no restart needed.
 #
-# This single file holds both sections below. It replaces routes.toml, which
-# is still read when this file is absent so existing deployments keep working
-# for one release -- that fallback logs a deprecation warning at startup and
-# will be removed. Everything else is still configured by environment
-# variable for now (see the README's variable reference); folding those in
-# here is the next step.
+# This single file holds all three sections below. It replaces routes.toml,
+# which is still read when this file is absent so existing deployments keep
+# working for one release -- that fallback logs a deprecation warning at
+# startup and will be removed.
+#
+# ─────────────────────────────────────────────────────────────────────────
+# [settings] -- tunables
+# ─────────────────────────────────────────────────────────────────────────
+#
+# Every key here can also be set as an environment variable (the uppercase
+# name shown beside it), and THE ENVIRONMENT WINS. That ordering exists so a
+# deployment already setting env vars keeps its exact behavior; it also means
+# the Docker image deliberately does NOT set these, since an ENV line in the
+# image would override this file for every stock-image user and make it
+# inert.
+#
+# Unlike [[routes]] and [[backends]], editing [settings] does NOT take effect
+# on reload -- the values are resolved once at startup. Keys marked
+# "restart-only" below cannot take effect without a restart even in
+# principle, because what they configure is built during startup; changing
+# one on disk logs a warning saying so.
+#
+# Secrets are deliberately not configurable here. APP_SECRET_KEY and
+# MANAGE_BASIC_AUTH are environment-only, because this file is routinely
+# mounted from a Kubernetes ConfigMap. So are the bootstrap values read
+# before this file: SQLITE_DB, APYTHON_LB_CONFIG, LOG_LEVEL,
+# HYPERCORN_WORKERS and HYPERCORN_WORKER_CLASS.
+#
+# The values shown are the built-in defaults, commented out. Uncomment only
+# what you want to change.
+#
+# [settings]
+# # proxying / retries
+# lb_max_attempts = 3                   # LB_MAX_ATTEMPTS
+# lb_upstream_http2 = true              # LB_UPSTREAM_HTTP2
+# lb_upstream_verify_tls = true         # LB_UPSTREAM_VERIFY_TLS
+# lb_upstream_timeout_seconds = 30.0    # LB_UPSTREAM_TIMEOUT_SECONDS
+#
+# # backends / health
+# health_check_interval = 60            # HEALTH_CHECK_INTERVAL
+# config_poll_interval = 10             # CONFIG_POLL_INTERVAL
+# health_ready_min_backends = 0         # HEALTH_READY_MIN_BACKENDS (unset = all)
+# health_ready_backends = ["canary"]    # HEALTH_READY_BACKENDS (unset = all)
+# dns_nameservers = "8.8.8.8,1.1.1.1"   # DNS_NAMESERVERS  (restart-only)
+#
+# # rate limiting / abuse
+# rate_limit_requests = 100             # RATE_LIMIT_REQUESTS
+# rate_limit_window_seconds = 60        # RATE_LIMIT_WINDOW_SECONDS
+# ip_tracker_404_threshold = 4          # IP_TRACKER_404_THRESHOLD
+# ip_tracker_window_seconds = 120       # IP_TRACKER_WINDOW_SECONDS
+# ip_tracker_penalty_duration = 300     # IP_TRACKER_PENALTY_DURATION
+#
+# # affinity maps
+# sticky_ip_max_entries = 10000         # STICKY_IP_MAX_ENTRIES
+# sticky_session_max_entries = 10000    # STICKY_SESSION_MAX_ENTRIES
+#
+# # metrics dashboard
+# metrics_history_interval = 5.0        # METRICS_HISTORY_INTERVAL
+# metrics_history_points = 180          # METRICS_HISTORY_POINTS
+#
+# # request handling / WAF  (all restart-only)
+# max_content_length = 16777216         # MAX_CONTENT_LENGTH
+# modsecurity_rules_file = "/app/modsecurity.conf"  # MODSECURITY_RULES_FILE
+# modsecurity_fail_closed = false       # MODSECURITY_FAIL_CLOSED
+
+# The one setting this image ships ON rather than at its built-in default.
+# It lives here, uncommented, rather than as a Dockerfile ENV: the
+# environment outranks this file, so an ENV would stop an operator from
+# turning the WAF off in their own mounted config without also unsetting
+# the variable. Set modsecurity_enabled = false here to disable it.
+[settings]
+modsecurity_enabled = true              # MODSECURITY_ENABLED
 #
 # ─────────────────────────────────────────────────────────────────────────
 # [[backends]] -- pools of servers to forward traffic to

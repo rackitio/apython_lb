@@ -1,15 +1,11 @@
 import asyncio
 import hashlib
 import logging
-import os
 
 from classes import AsyncRoundRobin
+from lb_settings import settings
 
 logger = logging.getLogger(__name__)
-
-# Hard cap on tracked session pins. A client that refuses cookies mints a new
-# session per request, so an unbounded map is a memory-exhaustion vector.
-DEFAULT_MAX_SESSIONS = int(os.environ.get("STICKY_SESSION_MAX_ENTRIES", 10000))
 
 
 def _mask_session(session_id) -> str:
@@ -31,10 +27,12 @@ class StickyRoundRobin:
     the session falls back to standard round-robin on next access.
     """
 
-    def __init__(self, items=None, max_sessions: int = DEFAULT_MAX_SESSIONS):
+    def __init__(self, items=None, max_sessions: int | None = None):
         self._rr = AsyncRoundRobin(items)
         self._session_map: dict[str, any] = {}
-        self._max_sessions = max_sessions
+        self._max_sessions = (
+            settings.sticky_session_max_entries if max_sessions is None else max_sessions
+        )
         self._map_lock = asyncio.Lock()
 
     # ------------------------------------------------------------------ #

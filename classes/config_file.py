@@ -14,8 +14,8 @@ LEGACY_ROUTE_CONFIG_FILE = os.environ.get("ROUTE_CONFIG_FILE", "/app/routes.toml
 
 class ConfigFile:
     """
-    The single reader for apython_lb.toml -- the one file holding both
-    [[routes]] and [[backends]].
+    The single reader for apython_lb.toml -- the one file holding
+    [[routes]], [[backends]] and [settings].
 
     Both RouteManager and BackendManager consume this rather than opening
     the file themselves, so the file is stat'd and parsed once per change
@@ -43,6 +43,7 @@ class ConfigFile:
         self.legacy_path = legacy_path
         self._routes: list[dict] = []
         self._backends: list[dict] = []
+        self._settings: dict = {}
         self._mtime: float | None = None
         self._loaded_path: str | None = None
         self._generation = 0
@@ -114,6 +115,12 @@ class ConfigFile:
         """Raw [[backends]] tables, exactly as parsed. Validated by BackendManager."""
         return self._backends
 
+    @property
+    def settings(self) -> dict:
+        """The raw [settings] table, exactly as parsed. Resolved against the
+        environment and the built-in defaults by lb_settings.Settings."""
+        return self._settings
+
     # ── loading ──────────────────────────────────────────────────────── #
 
     def _changed(self) -> bool:
@@ -145,15 +152,21 @@ class ConfigFile:
 
         routes = data.get("routes", [])
         backends = data.get("backends", [])
+        file_settings = data.get("settings", {})
+        if not isinstance(file_settings, dict):
+            raise ValueError(
+                f"[settings] in {path!r} must be a table, got {type(file_settings).__name__}"
+            )
 
         is_legacy = path == self.legacy_path and path != self.path
         if is_legacy:
-            if backends:
-                raise ValueError(
-                    f"{path!r} defines [[backends]], but it's being read as a legacy "
-                    f"routes file because {self.path!r} doesn't exist. Rename it to "
-                    f"{self.path!r} to use [[backends]]."
-                )
+            for section, present in (("[[backends]]", backends), ("[settings]", file_settings)):
+                if present:
+                    raise ValueError(
+                        f"{path!r} defines {section}, but it's being read as a legacy "
+                        f"routes file because {self.path!r} doesn't exist. Rename it to "
+                        f"{self.path!r} to use {section}."
+                    )
             if not self._legacy_warned:
                 logger.warning(
                     f"Reading routes from {path!r} (deprecated). Rename it to "
@@ -163,18 +176,22 @@ class ConfigFile:
                 )
                 self._legacy_warned = True
 
-        if not routes and not backends:
+        if not routes and not backends and not file_settings:
             raise ValueError(
-                f"No [[routes]] or [[backends]] entries found in {path!r} -- "
+                f"No [[routes]], [[backends]] or [settings] found in {path!r} -- "
                 "an empty config is almost always a mistake, so this is refused "
                 "rather than started with nothing configured"
             )
 
         self._routes = routes
         self._backends = backends
+        self._settings = file_settings
         self._mtime = os.stat(path).st_mtime
         self._loaded_path = path
-        logger.debug(f"Loaded {len(routes)} route(s) and {len(backends)} backend(s) from {path!r}")
+        logger.debug(
+            f"Loaded {len(routes)} route(s), {len(backends)} backend(s) and "
+            f"{len(file_settings)} setting(s) from {path!r}"
+        )
 
     def refresh(self) -> int:
         """

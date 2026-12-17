@@ -1,11 +1,10 @@
 import asyncio
 import logging
-import os
 import re
 
 import httpx
 
-from lb_settings import LB_UPSTREAM_HTTP2, LB_UPSTREAM_VERIFY_TLS
+from lb_settings import settings
 from metrics import BACKEND_HEALTHY_SERVERS
 from modules.broadcast import broadcast_config_update
 
@@ -15,26 +14,6 @@ from .sticky_ip import StickyIP
 from .sticky_session import StickyRoundRobin
 
 logger = logging.getLogger(__name__)
-
-HEALTH_CHECK_INTERVAL = int(os.environ.get("HEALTH_CHECK_INTERVAL", 60))  # seconds
-CONFIG_POLL_INTERVAL = int(os.environ.get("CONFIG_POLL_INTERVAL", 10))  # seconds
-
-# ── /health readiness tunables ─────────────────────────────────────────── #
-# Minimum number of configured backend pools that must each have at least one
-# verified-healthy server before /health reports ready. Unset (None) means
-# "all of them" — the strict default for rolling deploys. Set to a lower
-# number (0 short-circuits entirely) if you have many backends and want
-# traffic routed as soon as a subset comes up.
-_min_backends_env = os.environ.get("HEALTH_READY_MIN_BACKENDS")
-HEALTH_READY_MIN_BACKENDS = int(_min_backends_env) if _min_backends_env else None
-
-# Comma-separated backend names that, if set, are the ONLY backends /health
-# waits on — a short circuit for rollouts where one canary backend proves the
-# new container is wired up correctly and the rest can catch up async.
-HEALTH_READY_BACKENDS = frozenset(
-    name.strip() for name in os.environ.get("HEALTH_READY_BACKENDS", "").split(",") if name.strip()
-)
-
 
 _VALID_PROTOCOLS = {"http", "https"}
 
@@ -99,23 +78,38 @@ class BackendManager:
     def __init__(
         self,
         db: AsyncDb,
-        health_check_interval: int = HEALTH_CHECK_INTERVAL,
-        config_poll_interval: int = CONFIG_POLL_INTERVAL,
-        ready_min_backends: int | None = HEALTH_READY_MIN_BACKENDS,
-        ready_backends: frozenset[str] = HEALTH_READY_BACKENDS,
+        health_check_interval: int | None = None,
+        config_poll_interval: int | None = None,
+        ready_min_backends: int | None = None,
+        ready_backends: frozenset[str] | None = None,
         config_file=None,
     ):
+        # Resolved here rather than as argument defaults: a default is
+        # evaluated at import, which is before main.py has handed the
+        # config file's [settings] to lb_settings.
         self.db = db
         self.config_file = config_file
-        self.health_check_interval = health_check_interval
-        self.config_poll_interval = config_poll_interval
-        self.ready_min_backends = ready_min_backends
-        self.ready_backends = ready_backends
+        self.health_check_interval = (
+            settings.health_check_interval
+            if health_check_interval is None
+            else health_check_interval
+        )
+        self.config_poll_interval = (
+            settings.config_poll_interval if config_poll_interval is None else config_poll_interval
+        )
+        self.ready_min_backends = (
+            settings.health_ready_min_backends if ready_min_backends is None else ready_min_backends
+        )
+        self.ready_backends = (
+            settings.health_ready_backends if ready_backends is None else ready_backends
+        )
 
         # Health checks use the same TLS policy as proxied traffic — a
         # backend that fails verification should not be marked healthy.
-        self.http_client = httpx.AsyncClient(http2=LB_UPSTREAM_HTTP2, verify=LB_UPSTREAM_VERIFY_TLS)
-        nameservers = os.environ.get("DNS_NAMESERVERS", "8.8.8.8,1.1.1.1")
+        self.http_client = httpx.AsyncClient(
+            http2=settings.lb_upstream_http2, verify=settings.lb_upstream_verify_tls
+        )
+        nameservers = settings.dns_nameservers
         parsed_nameservers = AsyncDNSResolver.resolve_nameserver_hosts(nameservers)
         self.dns_resolver = AsyncDNSResolver(nameservers=parsed_nameservers)
 
