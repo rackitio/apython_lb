@@ -256,10 +256,22 @@ methods = ["GET"]
 
 A request matching no configured `path` gets a `404`.
 
-> **⚠️ Breaking change (this PR): `url_match`/`url_rewrite` do not pre-strip the matched `path` prefix, and the shipped `/v1/` example's regex changed.**
+> **⚠️ Upgrading from `v0.5.2` or earlier: configuration moved into one file, and `url_match` semantics changed.**
+>
+> **One config file.** Backends and routes now live together in
+> `apython_lb.toml` (`APYTHON_LB_CONFIG`), replacing the routes-only
+> `routes.toml`. Backends no longer have to be created through the API —
+> a `[[backends]]` section declares them, so a deployment can be described
+> entirely by a mounted file. This is **not** a hard break: a `routes.toml`
+> you already mount keeps being read (with a deprecation warning), and
+> `hc_path` became optional rather than required. Migrating is a rename.
+> See the deprecation note below for the precedence rule between the two
+> filenames.
+>
+> **`url_match`/`url_rewrite` do not pre-strip the matched `path` prefix, and the shipped `/v1/` example's regex changed.**
 > `path` above only decides *which route wins* — it never removes anything from the string `url_match` sees. That string is the full Werkzeug-captured path, with no leading `/` (a request to `/v1/foo` gives `url_match` the literal string `"v1/foo"`). To strip a prefix, your own regex has to match it explicitly and not capture it, the same way the `/v1/` entry above does.
 >
-> That regex also has to account for a request with **nothing after the prefix** — `/v1` or `/v1/` itself, not `/v1/something`. `raw_path` in that case is `"v1"` or `"v1/"`, with no trailing segment for a `(.+)` (one-or-more) group to capture, so a pattern like `^v1/(.+)$` silently fails to match and the path gets forwarded completely **unrewritten** instead of hitting the backend's root — found during real load-testing of this PR (it manifests as a 404 from the backend, which can cascade into the [IP tracker](#variable-reference) penalizing the client after a few of them). The shipped `/v1/` entry now uses `^v1/?(.*)$` (optional slash, `*` instead of `+`) to handle all three shapes — `v1`, `v1/`, `v1/foo` — correctly. **If you're running a `routes.toml` from an earlier build of this branch with a `(.+)$`-style pattern, update it** — a bare request to that prefix now forwards differently (to the backend's root) than it did before, which is itself a behavior change worth testing before you roll it out.
+> That regex also has to account for a request with **nothing after the prefix** — `/v1` or `/v1/` itself, not `/v1/something`. `raw_path` in that case is `"v1"` or `"v1/"`, with no trailing segment for a `(.+)` (one-or-more) group to capture, so a pattern like `^v1/(.+)$` silently fails to match and the path gets forwarded completely **unrewritten** instead of hitting the backend's root — found during real load-testing (it manifests as a 404 from the backend, which can cascade into the [IP tracker](#variable-reference) penalizing the client after a few of them). The shipped `/v1/` entry now uses `^v1/?(.*)$` (optional slash, `*` instead of `+`) to handle all three shapes — `v1`, `v1/`, `v1/foo` — correctly. **If you're running a routes file from an earlier build with a `(.+)$`-style pattern, update it** — a bare request to that prefix now forwards differently (to the backend's root) than it did before, which is itself a behavior change worth testing before you roll it out.
 >
 > This is specific to `apython_lb.toml` entries. A static `apython_lb()` route can register its own `@app.route("/v1/", defaults={"path": ""})` rule, which hands the bare-prefix case an empty path directly, regardless of what the regex does. That per-route `defaults=` mechanism doesn't exist for the one shared dynamic dispatcher, which is why entries in the file need a regex that handles the bare prefix itself.
 
