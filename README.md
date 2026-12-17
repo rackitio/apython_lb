@@ -134,13 +134,18 @@ Backends and routes are both configured in `apython_lb.toml` (loaded from
 `APYTHON_LB_CONFIG`, default `/app/apython_lb.toml`) — one file, two
 sections, read by `classes/config_file.py`:
 
-| Section | What it defines | Also creatable via API |
-|---|---|---|
-| `[[backends]]` | Pools of servers to forward traffic to | `POST /v1/manage/configs` |
-| `[[routes]]` | Which path prefix goes to which backend | `POST /v1/manage/routes` |
+| Section | What it defines | Also settable via | Takes effect |
+|---|---|---|---|
+| `[[backends]]` | Pools of servers to forward traffic to | `POST /v1/manage/configs` | On reload |
+| `[[routes]]` | Which path prefix goes to which backend | `POST /v1/manage/routes` | On reload |
+| `[settings]` | Tunables (timeouts, limits, intervals) | Environment variables | **Next restart** |
 
-Changes to the mounted file are picked up within one `CONFIG_POLL_INTERVAL`
-(default 10s) with no restart, for both sections.
+Changes to `[[routes]]` and `[[backends]]` are picked up within one
+`CONFIG_POLL_INTERVAL` (default 10s) with no restart. `[settings]` is
+different and the table above says so: those values are resolved once at
+startup, so editing them takes effect at the next restart. Changing one
+that can *never* apply without a restart logs a warning naming the key,
+rather than leaving you to wonder why nothing happened.
 
 A complete minimal file — one pool of two servers, with everything under
 `/api/` forwarded to it with the prefix stripped:
@@ -184,6 +189,43 @@ to exactly one of them.
 > move your backends into its `[[backends]]` section if you want them in
 > the file too. `ROUTE_CONFIG_FILE` will stop being honoured in a future
 > release.
+
+### Settings
+
+Tunables live in `[settings]`, and every one of them can also be set as an
+environment variable — **the environment wins**:
+
+```
+environment variable  >  [settings] in apython_lb.toml  >  built-in default
+```
+
+That order exists so a deployment already setting env vars keeps its exact
+behavior now that a file can supply the same values. It's also why the
+Docker image sets almost nothing: an `ENV` line in the image would outrank
+this file for every user of that image and make it inert. The image sets
+only bootstrap paths; the defaults live in `lb_settings.py` and are listed,
+commented out, in the shipped `apython_lb.toml`.
+
+```toml
+[settings]
+rate_limit_requests = 250
+lb_upstream_timeout_seconds = 10.0
+health_ready_backends = ["canary"]   # or "canary,edge" as an env var
+```
+
+Every key in the [Variable Reference](#variable-reference) is available
+here under its lowercase name, with these exceptions:
+
+| Not settable in the file | Why |
+|---|---|
+| `APP_SECRET_KEY`, `MANAGE_BASIC_AUTH` | Secrets. This file is routinely mounted from a ConfigMap, which is not a secret store |
+| `SQLITE_DB`, `APYTHON_LB_CONFIG` | Bootstrap — read before the file is parsed |
+| `LOG_LEVEL` | Hypercorn re-applies its own logging config after the app's, so a file value would be clobbered for part of the process |
+| `HYPERCORN_WORKERS`, `HYPERCORN_WORKER_CLASS` | Read by Hypercorn before the app is imported |
+
+A typo'd key is logged as a warning at startup rather than ignored, and a
+value that can't be coerced (`rate_limit_requests = "ten"`) fails the
+startup loudly, naming the key and which source it came from.
 
 ### Backends
 
@@ -355,6 +397,11 @@ a `apython_lb.toml`-sourced route, edit the file (or the mounted ConfigMap)
 directly, same as before this existed.
 
 ## Variable Reference
+
+Everything below can be set as an environment variable. Most can also be set
+in `[settings]` in `apython_lb.toml` under the same name, lowercased — the
+environment wins where both are present. See
+[Settings](#settings) for the exceptions and the precedence rule.
 
 | Variable | Default | Description |
 |---|---|---|

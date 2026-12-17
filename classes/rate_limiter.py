@@ -1,15 +1,12 @@
 # classes/rate_limiter.py
 import asyncio
 import logging
-import os
 import time
 
+from lb_settings import settings
 from metrics import RATE_LIMIT_REJECTIONS_TOTAL
 
 logger = logging.getLogger(__name__)
-
-DEFAULT_RATE_LIMIT_REQUESTS = int(os.environ.get("RATE_LIMIT_REQUESTS", 100))
-DEFAULT_RATE_LIMIT_WINDOW = int(os.environ.get("RATE_LIMIT_WINDOW_SECONDS", 60))
 
 
 class RateLimiter:
@@ -25,12 +22,12 @@ class RateLimiter:
 
     def __init__(
         self,
-        limit: int = DEFAULT_RATE_LIMIT_REQUESTS,
-        window: int = DEFAULT_RATE_LIMIT_WINDOW,
+        limit: int | None = None,
+        window: int | None = None,
         sweep_every: int = 1024,
     ):
-        self.limit = limit
-        self.window = window
+        self.limit = settings.rate_limit_requests if limit is None else limit
+        self.window = settings.rate_limit_window_seconds if window is None else window
         # Idle-IP entries are swept every `sweep_every` hits so the map stays
         # bounded by recently active clients rather than growing forever.
         self.sweep_every = sweep_every

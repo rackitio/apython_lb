@@ -18,6 +18,7 @@ from classes import (
     RouteManager,
 )
 from decorators import dynamic_route, internal_only, modsec_waf, rate_limit
+from lb_settings import settings
 from log_config import configure_logging
 from metrics import (
     HTTP_REQUEST_DURATION_SECONDS,
@@ -30,8 +31,10 @@ from routes.ws_configs import ws_configs
 
 logger = logging.getLogger(__name__)
 
-# Apply logging config before any app objects are created. LOG_LEVEL env var
-# controls the level for all app loggers (default INFO).
+# Apply logging config before any app objects are created. LOG_LEVEL is
+# environment-only (not a [settings] key): Hypercorn re-applies its own
+# logging dict after this one, so a file-sourced level would be clobbered
+# for part of the process -- see lb_settings.py.
 configure_logging()
 
 app = Quart(__name__)
@@ -40,19 +43,24 @@ db = AsyncDb()
 # parsed once per change and they can never see different versions of it.
 config_file = ConfigFile()
 app.config_file = config_file
+
+# Resolve [settings] before constructing anything that reads a setting.
+# Order is load-bearing: every class below resolves its defaults from
+# `settings` at construction time, so a value the file provides has to be in
+# place first. Loading here also means a missing or malformed config file
+# fails the import rather than the first request.
+config_file.load()
+settings.load(config_file.settings)
+app.settings = settings
 backend_manager = BackendManager(db, config_file=config_file)
 app.backend_manager = backend_manager
 route_manager = RouteManager(config_file=config_file, db=db)
 app.route_manager = route_manager
-app.ip_tracker = IPTracker(
-    threshold=int(os.environ.get("IP_TRACKER_404_THRESHOLD", 4)),
-    window=int(os.environ.get("IP_TRACKER_WINDOW_SECONDS", 120)),  # count 404s within this window
-    duration=int(os.environ.get("IP_TRACKER_PENALTY_DURATION", 300)),  # block for this many seconds
-)
-app.rate_limiter = RateLimiter(
-    limit=int(os.environ.get("RATE_LIMIT_REQUESTS", 100)),  # max requests per IP per window
-    window=int(os.environ.get("RATE_LIMIT_WINDOW_SECONDS", 60)),
-)
+# These take their tunables from `settings` (ip_tracker_404_threshold,
+# rate_limit_requests, …) rather than being passed here -- one default per
+# setting, defined once in lb_settings.py.
+app.ip_tracker = IPTracker()
+app.rate_limiter = RateLimiter()
 app.modsec = ModSecurityEngine()
 app.metrics_history = MetricsHistory()
 
@@ -64,7 +72,7 @@ app.config["PROVIDE_AUTOMATIC_OPTIONS"] = True
 
 # Explicit request-body cap. The WAF and proxy buffer bodies in memory, so the
 # bound should be deliberate, not an implicit framework default.
-app.config["MAX_CONTENT_LENGTH"] = int(os.environ.get("MAX_CONTENT_LENGTH", 16 * 1024 * 1024))
+app.config["MAX_CONTENT_LENGTH"] = settings.max_content_length
 
 # Secret key for sticky-session cookie signing. Never ship a hardcoded
 # default: if unset, generate a random per-process key (sticky sessions then
@@ -91,7 +99,9 @@ async def startup():
     app.add_background_task(backend_manager.start)
     app.add_background_task(_run_metrics_history)
 
-    # Loaded synchronously (and fail loud if routes.toml is missing/invalid)
+    # Already loaded at import for [settings]; this revalidates the route
+    # table and is a cheap no-op when the file hasn't changed since.
+    # Loaded synchronously (and fail loud if the config file is missing/invalid)
     # so the route table is populated before the app accepts its first
     # request -- route_manager.start() below only handles reloading after
     # this, not the initial load. reload_db() is awaited here too (db is

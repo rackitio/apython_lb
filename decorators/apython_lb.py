@@ -8,13 +8,7 @@ import httpx
 from httpx import ConnectError, HTTPStatusError, RequestError, TimeoutException
 from quart import Response, current_app, request, session
 
-from lb_settings import (
-    LB_MAX_ATTEMPTS,
-    LB_UPSTREAM_HTTP2,
-    LB_UPSTREAM_TIMEOUT_SECONDS,
-    LB_UPSTREAM_VERIFY_TLS,
-    VALID_POLICIES,
-)
+from lb_settings import VALID_POLICIES, settings
 from metrics import (
     LB_BACKEND_ERRORS_TOTAL,
     LB_BACKEND_SELECTIONS_TOTAL,
@@ -182,7 +176,7 @@ async def _forward(
             session["session_id"] = str(uuid.uuid4())
         session_id = session["session_id"]
 
-    while attempt < LB_MAX_ATTEMPTS:
+    while attempt < settings.lb_max_attempts:
         # ── Routing — select a backend per policy on every attempt ──── #
         if route_policy == "sticky_ip":
             healthy_backend = await sticky_ip.get_next(client_ip, rr)
@@ -222,7 +216,7 @@ async def _forward(
                 headers["X-Forwarded-For"] = client_ip
 
             async with httpx.AsyncClient(
-                http2=LB_UPSTREAM_HTTP2, verify=LB_UPSTREAM_VERIFY_TLS
+                http2=settings.lb_upstream_http2, verify=settings.lb_upstream_verify_tls
             ) as client:
                 try:
                     response = await client.request(
@@ -231,7 +225,7 @@ async def _forward(
                         headers=headers,
                         content=body,
                         params=request.args,
-                        timeout=LB_UPSTREAM_TIMEOUT_SECONDS,
+                        timeout=settings.lb_upstream_timeout_seconds,
                     )
 
                     # ── 404 tracking (all policies) ───────────────── #
@@ -262,7 +256,7 @@ async def _forward(
                     await sticky_ip.delete_backend(healthy_backend)
                     attempt += 1
                     LB_RETRIES_TOTAL.labels(backend_name=backend_name).inc()
-                    if attempt >= LB_MAX_ATTEMPTS or not _safe_to_retry(method, e):
+                    if attempt >= settings.lb_max_attempts or not _safe_to_retry(method, e):
                         LB_BACKEND_ERRORS_TOTAL.labels(
                             backend_name=backend_name, error_type="timeout"
                         ).inc()
@@ -279,7 +273,7 @@ async def _forward(
             await sticky_ip.delete_backend(healthy_backend)
             attempt += 1
             LB_RETRIES_TOTAL.labels(backend_name=backend_name).inc()
-            if attempt >= LB_MAX_ATTEMPTS or not _safe_to_retry(request.method, e):
+            if attempt >= settings.lb_max_attempts or not _safe_to_retry(request.method, e):
                 LB_BACKEND_ERRORS_TOTAL.labels(
                     backend_name=backend_name, error_type="request_error"
                 ).inc()

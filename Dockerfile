@@ -7,20 +7,20 @@
 # -- see pythont's README for the tag policy.
 FROM rackitio/pythont:3.15.3 AS base
 
+# Only bootstrap values and paths are set here. The tunables that used to
+# live in this block (IP_TRACKER_*, RATE_LIMIT_*, LB_*, HEALTH_CHECK_INTERVAL,
+# CONFIG_POLL_INTERVAL, DNS_NAMESERVERS) deliberately moved into
+# apython_lb.toml's [settings] section: the environment overrides that file,
+# so an ENV line here would override it for every user of this image and make
+# the file inert. Their defaults now live in lb_settings.py and are shown,
+# commented, in the shipped apython_lb.toml. Set any of them as env vars at
+# run time to override the file.
+#
+# These stay environment-only because they are read before [settings] exists
+# -- Hypercorn reads its own two before the app is imported, and the DB path
+# and log level are needed to get that far.
 ENV SQLITE_DB=/app/data/apython_lb.db
-ENV DNS_NAMESERVERS="1.1.1.1"
-ENV IP_TRACKER_404_THRESHOLD=4
-ENV IP_TRACKER_WINDOW_SECONDS=120
-ENV IP_TRACKER_PENALTY_DURATION=300
-ENV RATE_LIMIT_REQUESTS=100
-ENV RATE_LIMIT_WINDOW_SECONDS=60
 ENV LOG_LEVEL=INFO
-ENV HEALTH_CHECK_INTERVAL=60
-ENV CONFIG_POLL_INTERVAL=10
-ENV LB_MAX_ATTEMPTS=3
-ENV LB_UPSTREAM_HTTP2=true
-ENV LB_UPSTREAM_VERIFY_TLS=true
-ENV LB_UPSTREAM_TIMEOUT_SECONDS=30
 ENV HYPERCORN_WORKERS=1
 ENV HYPERCORN_WORKER_CLASS=asyncio
 
@@ -32,7 +32,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libmodsecurity-dev \
     && rm -rf /var/lib/apt/lists/*
 
-ENV MODSECURITY_ENABLED=true
+# The WAF is on by default in this image. Set via [settings] in the shipped
+# apython_lb.toml rather than ENV, so an operator can turn it off in their
+# own mounted config without having to also unset an env var that would
+# outrank it.
 ENV MODSECURITY_RULES_FILE=/app/modsecurity.conf
 
 # Config file holding [[routes]] and [[backends]] (classes/config_file.py)

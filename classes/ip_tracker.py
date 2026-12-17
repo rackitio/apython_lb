@@ -1,16 +1,12 @@
 # classes/ip_tracker.py
 import asyncio
 import logging
-import os
 import time
 
+from lb_settings import settings
 from metrics import IP_TRACKER_404S_TOTAL, IP_TRACKER_PENALTIES_TOTAL
 
 logger = logging.getLogger(__name__)
-
-DEFAULT_404_THRESHOLD = int(os.environ.get("IP_TRACKER_404_THRESHOLD", 10))
-DEFAULT_PENALTY_WINDOW = int(os.environ.get("IP_TRACKER_WINDOW_SECONDS", 60))
-DEFAULT_PENALTY_DURATION = int(os.environ.get("IP_TRACKER_PENALTY_DURATION", 300))
 
 
 class IPTracker:
@@ -26,14 +22,14 @@ class IPTracker:
 
     def __init__(
         self,
-        threshold: int = DEFAULT_404_THRESHOLD,
-        window: int = DEFAULT_PENALTY_WINDOW,
-        duration: int = DEFAULT_PENALTY_DURATION,
+        threshold: int | None = None,
+        window: int | None = None,
+        duration: int | None = None,
         sweep_every: int = 1024,
     ):
-        self.threshold = threshold
-        self.window = window
-        self.duration = duration
+        self.threshold = settings.ip_tracker_404_threshold if threshold is None else threshold
+        self.window = settings.ip_tracker_window_seconds if window is None else window
+        self.duration = settings.ip_tracker_penalty_duration if duration is None else duration
         # Idle entries are swept every `sweep_every` recorded 404s so the
         # maps stay bounded by recently active clients.
         self.sweep_every = sweep_every

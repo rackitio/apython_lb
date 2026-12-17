@@ -1,7 +1,8 @@
 # classes/sticky_ip.py
 import asyncio
 import logging
-import os
+
+from lb_settings import settings
 
 logger = logging.getLogger(__name__)
 
@@ -14,12 +15,12 @@ class StickyIP:
     CRUD API mirrors AsyncRoundRobin conventions.
     """
 
-    def __init__(self, max_entries: int = None):
+    def __init__(self, max_entries: int | None = None):
         # ip -> backend
         self._ip_map: dict[str, str] = {}
         # Bounded so an attacker cycling many source IPs cannot grow the map
         # forever. Oldest pin is evicted first (dict preserves insertion order).
-        self._max_entries = max_entries or int(os.environ.get("STICKY_IP_MAX_ENTRIES", 10000))
+        self._max_entries = settings.sticky_ip_max_entries if max_entries is None else max_entries
         self._lock = asyncio.Lock()
 
     # ------------------------------------------------------------------ #
